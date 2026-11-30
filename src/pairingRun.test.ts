@@ -858,7 +858,10 @@ test("where the instance runs a remote server, Claude Code gets the key-free URL
       ["vscode", "stdio"],
     ],
   );
-  assert.match(result.agents[0].restart, /\/mcp/);
+  const { restart } = result.agents[0];
+  assert.match(restart, /Use this MCP server/, "the first-start approval");
+  assert.match(restart, /`\/mcp`.*Authenticate/, "the sign-in");
+  assert.match(restart, /Read and write \(needed to run tests\)/);
   assert.ok(
     ui.text.some((t) => t.includes("/mcp") && t.includes(`project ${UUID}`)),
     "the hint names the project to pick on the consent page",
