@@ -1,3 +1,10 @@
+## [1.4.1](https://github.com/Wopee-io/wopee-init/compare/v1.4.0...v1.4.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* name every Claude Code step for the remote server in the restart hint ([8ebb76e](https://github.com/Wopee-io/wopee-init/commit/8ebb76e2a7939317e13506f67d2c0c53148e64b6))
+
 # [1.4.0](https://github.com/Wopee-io/wopee-init/compare/v1.3.2...v1.4.0) (2026-11-24)
 
 
