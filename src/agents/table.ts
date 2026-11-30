@@ -87,7 +87,7 @@ export const AGENTS: readonly AgentTarget[] = [
       "quit Claude Code, start `claude` again in this folder and choose “Use this MCP server”",
     remoteEntry: (url) => ({ type: "http", url }),
     remoteRestartHint:
-      "start `claude` in this folder, run `/mcp`, choose `wopee`, then Authenticate and approve in the browser",
+      "quit Claude Code, start `claude` again in this folder and choose “Use this MCP server”, then run `/mcp`, choose `wopee` and Authenticate; in the browser, choose Read only or Read and write (needed to run tests) and pick the same project",
   },
   {
     id: "cursor",
