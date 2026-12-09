@@ -118,6 +118,12 @@ const options = (extra: Partial<RunOptions> = {}): RunOptions => ({
 
 const read = (path: string) => readFileSync(path, "utf8");
 
+/** The Claude Code entry init 1.4.1 and older wrote: `cmd /c` on native Windows. */
+const olderEntry = (args: string[]) =>
+  process.platform === "win32"
+    ? { command: "cmd", args: ["/c", "npx", ...args] }
+    : { command: "npx", args };
+
 /** Every file under the temp dir, except the env file and .git, as text. */
 function otherFiles(dir = base): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -359,7 +365,7 @@ test("the bare wopee-mcp entry an older init wrote is upgraded without asking", 
     join(repo, ".mcp.json"),
     JSON.stringify({
       mcpServers: {
-        wopee: { command: "npx", args: ["-y", "wopee-mcp"] },
+        wopee: olderEntry(["-y", "wopee-mcp"]),
       },
     }),
   );
@@ -389,7 +395,7 @@ test("agent mode upgrades the bare wopee-mcp entry instead of skipping it", asyn
     join(repo, ".mcp.json"),
     JSON.stringify({
       mcpServers: {
-        wopee: { command: "npx", args: ["-y", "wopee-mcp"] },
+        wopee: olderEntry(["-y", "wopee-mcp"]),
       },
     }),
   );
@@ -456,7 +462,7 @@ test("VS Code after Claude Code: the 1.4 entry is upgraded once, never duplicate
     join(repo, ".mcp.json"),
     JSON.stringify({
       mcpServers: {
-        wopee: { command: "npx", args: ["-y", "wopee-mcp@latest"] },
+        wopee: olderEntry(["-y", "wopee-mcp@latest"]),
       },
     }),
   );
