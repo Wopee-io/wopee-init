@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { claudeCodeEntry } from "./agents/table.ts";
+import { mcpJsonEntry } from "./agents/table.ts";
 import type { AgentId } from "./agents/table.ts";
 import { InitError } from "./errors.ts";
 import { clearSecrets, redact } from "./redact.ts";
@@ -141,18 +141,15 @@ test("fresh repo: opens the start page, writes a git-ignored .env and key-free M
   if (process.platform !== "win32")
     assert.equal(statSync(join(repo, ".env")).mode & 0o777, 0o600);
 
+  // Claude Code and VS Code are both detected: one entry in .mcp.json serves both.
   assert.deepEqual(JSON.parse(read(join(repo, ".mcp.json"))), {
-    mcpServers: { wopee: claudeCodeEntry() },
+    mcpServers: { wopee: mcpJsonEntry() },
   });
   assert.deepEqual(
-    JSON.parse(read(join(repo, ".vscode", "mcp.json"))).servers.wopee,
-    {
-      type: "stdio",
-      command: "npx",
-      args: ["-y", "wopee-mcp@latest"],
-      envFile: "${workspaceFolder}/.env",
-    },
+    result.agents.map((a) => a.id),
+    ["claude-code", "vscode", "codex"],
   );
+  assert.equal(existsSync(join(repo, ".vscode", "mcp.json")), false);
   assert.match(
     read(join(home, ".codex", "config.toml")),
     /^\[mcp_servers\.wopee\]\ncommand = "npx"/,
@@ -251,7 +248,7 @@ test("other MCP servers and .env lines are kept", async () => {
   );
   assert.deepEqual(JSON.parse(read(join(repo, ".mcp.json"))).mcpServers, {
     github: { command: "gh" },
-    wopee: claudeCodeEntry(),
+    wopee: mcpJsonEntry(),
   });
   assert.equal(
     read(join(repo, ".env")),
@@ -327,10 +324,12 @@ test("dev instance: deep link on cmd.dev and WOPEE_API_URL in .env; .env.local p
     `WOPEE_API_KEY=${GOOD_KEY}\nWOPEE_PROJECT_UUID=${UUID}\nWOPEE_API_URL=https://api.dev.wopee.io\n`,
   );
   assert.equal(existsSync(join(repo, ".env")), false);
-  assert.equal(
-    JSON.parse(read(join(repo, ".vscode", "mcp.json"))).servers.wopee.envFile,
-    "${workspaceFolder}/.env.local",
+  // wopee-mcp reads .env.local itself; the entry is the same as with .env.
+  assert.deepEqual(
+    JSON.parse(read(join(repo, ".mcp.json"))).mcpServers.wopee,
+    mcpJsonEntry(),
   );
+  assert.equal(existsSync(join(repo, ".vscode", "mcp.json")), false);
 });
 
 test("an existing wopee entry with env references is kept unless the user says yes", async () => {
@@ -360,7 +359,7 @@ test("the bare wopee-mcp entry an older init wrote is upgraded without asking", 
     join(repo, ".mcp.json"),
     JSON.stringify({
       mcpServers: {
-        wopee: claudeCodeEntry(process.platform, ["-y", "wopee-mcp"]),
+        wopee: { command: "npx", args: ["-y", "wopee-mcp"] },
       },
     }),
   );
@@ -376,7 +375,7 @@ test("the bare wopee-mcp entry an older init wrote is upgraded without asking", 
   await run(options(), ui);
   assert.deepEqual(
     JSON.parse(read(join(repo, ".mcp.json"))).mcpServers.wopee,
-    claudeCodeEntry(),
+    mcpJsonEntry(),
   );
   assert.ok(!asked.some((m) => /Replace it with/.test(m)));
 });
@@ -390,7 +389,7 @@ test("agent mode upgrades the bare wopee-mcp entry instead of skipping it", asyn
     join(repo, ".mcp.json"),
     JSON.stringify({
       mcpServers: {
-        wopee: claudeCodeEntry(process.platform, ["-y", "wopee-mcp"]),
+        wopee: { command: "npx", args: ["-y", "wopee-mcp"] },
       },
     }),
   );
@@ -401,7 +400,89 @@ test("agent mode upgrades the bare wopee-mcp entry instead of skipping it", asyn
   assert.deepEqual(result.skipped, []);
   assert.deepEqual(
     JSON.parse(read(join(repo, ".mcp.json"))).mcpServers.wopee,
-    claudeCodeEntry(),
+    mcpJsonEntry(),
+  );
+});
+
+test("VS Code: the entry goes into an existing .mcp.json, next to the other servers", async () => {
+  const text =
+    '{\n  // team servers\n  "mcpServers": {\n    "github": { "command": "gh" }\n  }\n}\n';
+  writeFileSync(join(repo, ".mcp.json"), text);
+  const ui = fakeUi({ uuid: UUID, agents: ["vscode"] });
+  const result = await run(options(), ui);
+
+  const written = read(join(repo, ".mcp.json"));
+  assert.match(written, /\/\/ team servers/);
+  assert.deepEqual(JSON.parse(written.replace(/\/\/.*\n/, "")).mcpServers, {
+    github: { command: "gh" },
+    wopee: mcpJsonEntry(),
+  });
+  assert.equal(existsSync(join(repo, ".vscode", "mcp.json")), false);
+  assert.deepEqual(
+    result.agents.map((a) => [a.id, a.mcp]),
+    [["vscode", "stdio"]],
+  );
+  assert.ok(
+    ui.output.some((m) => /^VS Code: .*Chat: Open Customizations/.test(m)),
+  );
+  assert.doesNotMatch(written, new RegExp(GOOD_KEY));
+});
+
+test("VS Code: an old .vscode/mcp.json is left as it is, with a one-line note", async () => {
+  const old = `{\n  "servers": {\n    "wopee": { "type": "stdio", "command": "npx", "args": ["-y", "wopee-mcp@latest"], "envFile": "\${workspaceFolder}/.env" },\n    "other": { "command": "x" }\n  }\n}\n`;
+  writeFileSync(join(repo, ".vscode", "mcp.json"), old);
+  const ui = fakeUi({ uuid: UUID, agents: ["vscode"] });
+  await run(options(), ui);
+
+  assert.equal(read(join(repo, ".vscode", "mcp.json")), old);
+  assert.deepEqual(
+    JSON.parse(read(join(repo, ".mcp.json"))).mcpServers.wopee,
+    mcpJsonEntry(),
+  );
+  const notes = ui.output.filter((m) => m.includes(".vscode/mcp.json"));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /old format/);
+  assert.doesNotMatch(notes[0], /\n/);
+
+  // Without a wopee server in it, the old file is not mentioned.
+  writeFileSync(join(repo, ".vscode", "mcp.json"), '{"servers":{}}');
+  const quiet = fakeUi({ agents: ["vscode"] });
+  await run(options(), quiet);
+  assert.ok(!quiet.output.some((m) => m.includes(".vscode/mcp.json")));
+});
+
+test("VS Code after Claude Code: the 1.4 entry is upgraded once, never duplicated", async () => {
+  writeFileSync(
+    join(repo, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        wopee: { command: "npx", args: ["-y", "wopee-mcp@latest"] },
+      },
+    }),
+  );
+  const asked: string[] = [];
+  const ui = fakeUi({
+    uuid: UUID,
+    agents: ["claude-code", "vscode"],
+    confirm: (m) => {
+      asked.push(m);
+      return true;
+    },
+  });
+  const result = await run(options(), ui);
+  assert.ok(!asked.some((m) => /Replace it with/.test(m)));
+  const written = read(join(repo, ".mcp.json"));
+  assert.equal(written.match(/"wopee"/g)?.length, 1);
+  assert.deepEqual(JSON.parse(written).mcpServers.wopee, mcpJsonEntry());
+  assert.equal(
+    result.written.filter((p) => p.endsWith(".mcp.json")).length,
+    1,
+    "one write for both agents",
+  );
+  assert.ok(
+    ui.output.some((m) =>
+      /\.mcp\.json \(Claude Code and VS Code MCP server\)/.test(m),
+    ),
   );
 });
 

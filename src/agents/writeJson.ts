@@ -12,7 +12,7 @@ import { maskEntry } from "./plan.ts";
 import type { ConfigPlan } from "./plan.ts";
 
 // jsonc-parser builds null-prototype objects, so compare canonical JSON (keys sorted), not objects.
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, v) =>
     v && typeof v === "object" && !Array.isArray(v)
       ? Object.fromEntries(
@@ -89,4 +89,17 @@ export function planJsonEntry(
     next,
     existing: JSON.stringify(maskEntry(current), null, 2),
   };
+}
+
+/** The value at `jsonPath` in JSON or JSONC text; undefined when it is missing or the text is not valid. */
+export function readJsonEntry(
+  text: string | null,
+  jsonPath: string[],
+): unknown {
+  if (text === null) return undefined;
+  const errors: ParseError[] = [];
+  const tree = parseTree(text, errors, { allowTrailingComma: true });
+  if (errors.length || !tree || tree.type !== "object") return undefined;
+  const node = findNodeAtLocation(tree, jsonPath);
+  return node ? getNodeValue(node) : undefined;
 }

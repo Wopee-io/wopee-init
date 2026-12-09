@@ -30,15 +30,52 @@ the same words, pick a project and approve. A new, named project API key then co
 | ----------------- | ---------------------------------------------------------------------------------------- |
 | Claude Code       | `.mcp.json`                                                                              |
 | Cursor            | `.cursor/mcp.json`                                                                       |
-| VS Code (Copilot) | `.vscode/mcp.json`                                                                       |
+| VS Code (Copilot) | `.mcp.json` (the same entry as Claude Code)                                              |
 | OpenCode          | `opencode.json`                                                                          |
 | Codex             | `~/.codex/config.toml` (user scope: Codex reads project config only in trusted projects) |
 
-On native Windows, the Claude Code entry runs `cmd /c npx -y wopee-mcp@latest`, because Claude Code cannot
-start `npx` directly there.
-
 `wopee-mcp` (1.35.0 or newer) reads the key from the repo's env file itself, so no MCP config holds
 a key and every config is safe to commit. Other servers and comments in these files are kept.
+
+### `.mcp.json`: Claude Code and GitHub Copilot
+
+Claude Code and GitHub Copilot (Copilot chats in VS Code, and Copilot CLI) both read `.mcp.json` in
+the repository root, so one `wopee` entry serves both:
+
+```json
+{
+  "mcpServers": {
+    "wopee": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "wopee-mcp@latest"],
+      "env": {
+        "WOPEE_API_KEY": "${WOPEE_API_KEY:-}",
+        "WOPEE_PROJECT_UUID": "${WOPEE_PROJECT_UUID:-}",
+        "WOPEE_API_URL": "${WOPEE_API_URL:-}"
+      },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+The `env` block holds references, never values, and you do not need to set the variables: an unset
+one arrives empty, and `wopee-mcp` then reads the env file from the folder the client starts it in
+(the repository root). If you do export them in your shell, they win. The `:-` matters: Copilot
+passes an unset `${WOPEE_API_KEY}` on as that literal text, which would then be sent as the key.
+
+On native Windows, the entry runs `cmd /c npx -y wopee-mcp@latest`, because Claude Code cannot start
+`npx` directly there.
+
+In VS Code, servers from `.mcp.json` start only in a trusted workspace. Check the server in
+**Chat: Open Customizations** › **MCP Servers** and use it from a Copilot chat.
+
+Versions up to 1.4.1 set up VS Code in `.vscode/mcp.json` with `envFile`. That is the format of VS
+Code's deprecated **Local** harness: Copilot chats get those servers only forwarded, without
+`envFile`. A run leaves an existing `.vscode/mcp.json` as it is and prints a one-line note when it
+still has a `wopee` server; delete that entry once the one in `.mcp.json` works. An entry an older
+version wrote to `.mcp.json` for Claude Code is upgraded to the one above without asking.
 
 `@latest` matters: a bare `npx -y wopee-mcp` keeps running whichever version npx cached first,
 which can predate 1.35.0. An entry an older version of this command wrote (`npx -y wopee-mcp`) is
@@ -62,9 +99,14 @@ pick the project and Read only or Read and write there. Nothing secret is in the
 disconnect it any time in the project's settings under MCP Connections. The env file is still
 written, because the test SDKs and CI read the key from it.
 
+VS Code reads the same entry, so when you set up both, Copilot uses the remote server too: in
+**Chat: Open Customizations** › **MCP Servers**, open the **...** menu next to `wopee` and choose
+**Authenticate**. Set up alone, VS Code gets the local server, but a run for VS Code keeps a remote
+entry Claude Code already has.
+
 The other agents keep the local server for now. Self-hosted and dedicated instances that run no
-remote server keep it too, and so does CI. `--stdio` keeps the local server for Claude Code as
-well. Running the command again switches between the two entries without asking.
+remote server keep it too, and so does CI. `--stdio` writes the local server to `.mcp.json` for
+both. Running the command again switches between the two entries without asking.
 
 If the env file already holds a key that works for the project, it is kept and no new key is
 created. Running the command again changes nothing.
@@ -129,7 +171,7 @@ with `missing_credentials`.
 | `--agent <id>`     | `claude-code`, `cursor`, `vscode`, `opencode` or `codex`; repeat it for several. Skips the picker                                             |
 | `--all`            | Configure every supported agent                                                                                                               |
 | `--env-only`       | Write only the env file and its `.gitignore` entry, no MCP config: for the Wopee.io agent plugin, which brings the server                     |
-| `--stdio`          | Give Claude Code the local server (`npx -y wopee-mcp@latest`) even where the instance runs the remote one                                     |
+| `--stdio`          | Write the local server (`npx -y wopee-mcp@latest`) to `.mcp.json` for Claude Code and VS Code even where the instance runs the remote one     |
 | `--print`          | Print the MCP snippets and the variable names instead of writing anything. Creates no key                                                     |
 | `--dry-run`        | Show what would change, without writing anything or creating a key                                                                            |
 | `--no-open`        | Print the link without opening a browser                                                                                                      |

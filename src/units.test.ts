@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { maskEntry } from "./agents/plan.ts";
-import { claudeCodeEntry } from "./agents/table.ts";
+import { mcpJsonEntry } from "./agents/table.ts";
 import { planJsonEntry } from "./agents/writeJson.ts";
 import { planCodexEntry } from "./agents/writeToml.ts";
 import { parseDotenv, upsertDotenv } from "./dotenv.ts";
@@ -136,13 +136,24 @@ test("gitignore append: separates from existing rules, keeps line endings", () =
 
 const ENTRY = { command: "npx", args: ["-y", "wopee-mcp@latest"] };
 
-test("claude code entry: npx, wrapped in cmd /c on native Windows", () => {
-  assert.deepEqual(claudeCodeEntry("darwin"), ENTRY);
-  assert.deepEqual(claudeCodeEntry("linux"), ENTRY);
-  assert.deepEqual(claudeCodeEntry("win32"), {
+const ENV_REFS = {
+  WOPEE_API_KEY: "${WOPEE_API_KEY:-}",
+  WOPEE_PROJECT_UUID: "${WOPEE_PROJECT_UUID:-}",
+  WOPEE_API_URL: "${WOPEE_API_URL:-}",
+};
+
+test(".mcp.json entry: stdio npx with empty-default env references and all tools; cmd /c on native Windows", () => {
+  const shared = { type: "stdio", env: ENV_REFS, tools: ["*"] };
+  assert.deepEqual(mcpJsonEntry("darwin"), { ...shared, ...ENTRY });
+  assert.deepEqual(mcpJsonEntry("linux"), { ...shared, ...ENTRY });
+  assert.deepEqual(mcpJsonEntry("win32"), {
+    ...shared,
     command: "cmd",
     args: ["/c", "npx", "-y", "wopee-mcp@latest"],
   });
+  // Never a bare ${VAR}: Copilot passes an unset one on as literal text.
+  for (const value of Object.values(mcpJsonEntry().env))
+    assert.match(value, /^\$\{WOPEE_[A-Z_]+:-\}$/);
 });
 
 test("json: creates the file, nested under the server key", () => {
@@ -216,14 +227,13 @@ test("json: the bare wopee-mcp entry an older init wrote is upgraded, not a conf
 });
 
 test("json: the legacy Claude Code entry on Windows (cmd /c) is upgraded too", () => {
-  const legacy = claudeCodeEntry("win32", ["-y", "wopee-mcp"]);
-  assert.deepEqual(legacy.args, ["/c", "npx", "-y", "wopee-mcp"]);
+  const legacy = { command: "cmd", args: ["/c", "npx", "-y", "wopee-mcp"] };
   const text = JSON.stringify({ mcpServers: { wopee: legacy } });
   const plan = planJsonEntry(
     "f",
     text,
     ["mcpServers", "wopee"],
-    claudeCodeEntry("win32"),
+    mcpJsonEntry("win32"),
     [legacy],
   );
   assert.equal(plan.status, "update");

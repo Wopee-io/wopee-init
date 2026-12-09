@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import sodium from "libsodium-wrappers";
 
-import { claudeCodeEntry } from "./agents/table.ts";
+import { mcpJsonEntry } from "./agents/table.ts";
 import { InitError } from "./errors.ts";
 import type { Clock } from "./pairing.ts";
 import { pairingStatePath } from "./pairingState.ts";
@@ -253,7 +253,14 @@ test("agent mode pairs, writes .env and the MCP entry, and never shows the key",
   if (process.platform !== "win32")
     assert.equal(statSync(join(repo, ".env")).mode & 0o777, 0o600);
   assert.equal(git("check-ignore", ".env"), ".env");
-  assert.doesNotMatch(read(join(repo, ".mcp.json")), /KEY|key-/);
+  // Only the variable reference, never the key itself.
+  const mcpJson = read(join(repo, ".mcp.json"));
+  assert.ok(!mcpJson.includes(PAIRED_KEY));
+  assert.doesNotMatch(mcpJson, /key-/);
+  assert.deepEqual(
+    JSON.parse(mcpJson).mcpServers.wopee.env.WOPEE_API_KEY,
+    "${WOPEE_API_KEY:-}",
+  );
 
   // What the session told Commander: who is asking, from where, for which repo.
   const [session] = api.sessions;
@@ -303,7 +310,9 @@ test("agent mode configures the agents it finds plus the one running it", async 
     "claude-code",
     "vscode",
   ]);
-  assert.ok(existsSync(join(repo, ".vscode", "mcp.json")));
+  // Both read .mcp.json: one entry, and no .vscode/mcp.json.
+  assert.ok(existsSync(join(repo, ".mcp.json")));
+  assert.ok(!existsSync(join(repo, ".vscode", "mcp.json")));
 });
 
 // ---------------------------------------------------------------- handing back and resuming
@@ -836,15 +845,19 @@ const MCP_URL = "https://mcp.wopee.io/mcp";
 const claudeServer = () =>
   JSON.parse(read(join(repo, ".mcp.json"))).mcpServers.wopee;
 
-test("where the instance runs a remote server, Claude Code gets the key-free URL entry; other agents keep stdio", async () => {
+test("where the instance runs a remote server, Claude Code gets the key-free URL entry; VS Code shares it; other agents keep stdio", async () => {
   mkdirSync(join(repo, ".vscode"));
+  mkdirSync(join(repo, ".cursor"));
   const ui = machineUi();
   const result = await run(options(fakeApi({ mcpUrl: MCP_URL })), ui);
 
+  // No `tools` on the http entry: Claude Code skips an http entry that has it.
   assert.deepEqual(claudeServer(), { type: "http", url: MCP_URL });
+  assert.ok(!existsSync(join(repo, ".vscode", "mcp.json")));
   assert.equal(
-    JSON.parse(read(join(repo, ".vscode", "mcp.json"))).servers.wopee.type,
-    "stdio",
+    JSON.parse(read(join(repo, ".cursor", "mcp.json"))).mcpServers.wopee
+      .command,
+    "npx",
   );
   // The test SDKs still read the key from the env file.
   assert.match(
@@ -855,17 +868,55 @@ test("where the instance runs a remote server, Claude Code gets the key-free URL
     result.agents.map((a) => [a.id, a.mcp]),
     [
       ["claude-code", "remote"],
-      ["vscode", "stdio"],
+      ["cursor", "stdio"],
+      ["vscode", "remote"],
     ],
   );
   const { restart } = result.agents[0];
   assert.match(restart, /Use this MCP server/, "the first-start approval");
   assert.match(restart, /`\/mcp`.*Authenticate/, "the sign-in");
   assert.match(restart, /Read and write \(needed to run tests\)/);
+  assert.match(
+    result.agents[2].restart,
+    /Chat: Open Customizations.*Authenticate/,
+  );
   assert.ok(
     ui.text.some((t) => t.includes("/mcp") && t.includes(`project ${UUID}`)),
     "the hint names the project to pick on the consent page",
   );
+});
+
+test("VS Code alone gets the local server, but keeps a remote entry Claude Code already has", async () => {
+  const fresh = await run(
+    options(fakeApi({ mcpUrl: MCP_URL }), { agents: ["vscode"] }),
+    machineUi(),
+  );
+  assert.deepEqual(claudeServer(), mcpJsonEntry());
+  assert.equal(fresh.agents[0].mcp, "stdio");
+
+  rmSync(join(repo, ".mcp.json"));
+  await run(
+    options(fakeApi({ mcpUrl: MCP_URL }), { agents: ["claude-code"] }),
+    machineUi(),
+  );
+  const result = await run(
+    options(fakeApi({ mcpUrl: MCP_URL }), { agents: ["vscode"] }),
+    machineUi(),
+  );
+  assert.deepEqual(claudeServer(), { type: "http", url: MCP_URL });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.agents.map((a) => [a.id, a.mcp]),
+    [["vscode", "remote"]],
+  );
+
+  // --stdio switches the shared entry to the local server without a conflict.
+  const stdio = await run(
+    options(fakeApi({ mcpUrl: MCP_URL }), { agents: ["vscode"], stdio: true }),
+    machineUi(),
+  );
+  assert.deepEqual(claudeServer(), mcpJsonEntry());
+  assert.deepEqual(stdio.skipped, []);
 });
 
 test("--stdio keeps the local server where the instance runs a remote one", async () => {
@@ -873,7 +924,7 @@ test("--stdio keeps the local server where the instance runs a remote one", asyn
     options(fakeApi({ mcpUrl: MCP_URL }), { stdio: true }),
     machineUi(),
   );
-  assert.deepEqual(claudeServer(), claudeCodeEntry());
+  assert.deepEqual(claudeServer(), mcpJsonEntry());
   assert.equal(result.agents[0].mcp, "stdio");
 });
 
@@ -881,7 +932,7 @@ test("an init entry is switched to the remote server and back with --stdio, with
   writeFileSync(
     join(repo, ".mcp.json"),
     JSON.stringify({
-      mcpServers: { wopee: claudeCodeEntry(), other: { url: "x" } },
+      mcpServers: { wopee: mcpJsonEntry(), other: { url: "x" } },
     }),
   );
   await run(options(fakeApi({ mcpUrl: MCP_URL })), machineUi());
@@ -892,7 +943,7 @@ test("an init entry is switched to the remote server and back with --stdio, with
 
   const ui = machineUi();
   await run(options(fakeApi({ mcpUrl: MCP_URL }), { stdio: true }), ui);
-  assert.deepEqual(claudeServer(), claudeCodeEntry());
+  assert.deepEqual(claudeServer(), mcpJsonEntry());
   assert.deepEqual((ui.events.at(-1) as { skipped: unknown[] }).skipped, []);
 });
 
@@ -916,7 +967,7 @@ test("a remote server elsewhere, or not on https, is left alone or ignored", asy
     machineUi(),
   );
   assert.equal(plain.agents[0].mcp, "stdio");
-  assert.deepEqual(claudeServer(), claudeCodeEntry());
+  assert.deepEqual(claudeServer(), mcpJsonEntry());
 });
 
 test("CI never asks for a remote server, so it keeps the local one", async () => {
