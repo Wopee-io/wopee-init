@@ -45,6 +45,10 @@ export interface JsonAgent extends AgentBase {
    */
   remoteEntry?: (url: string) => Record<string, unknown>;
   remoteRestartHint?: string;
+  /** Entries an older init wrote here, so a re-run upgrades them without asking. */
+  olderEntries?: (ctx: AgentContext) => Record<string, unknown>[];
+  /** A file this agent used to be set up in. It is left as it is; a run only mentions it. */
+  oldFile?: (ctx: AgentContext) => string;
 }
 
 export interface TomlAgent extends AgentBase {
@@ -56,21 +60,57 @@ export type AgentTarget = JsonAgent | TomlAgent;
 const anyExists = (root: string, names: string[]) =>
   names.some((n) => existsSync(join(root, n)));
 
-// The key-free entry: wopee-mcp finds the credentials in the workspace env file itself. Cursor and
-// VS Code can also load an env file into the server process, which keeps older wopee-mcp working.
-const npxEntry = (args: readonly string[] = MCP_ARGS) => ({
-  command: MCP_COMMAND,
-  args: [...args],
-});
-
-// Claude Code on native Windows cannot start `npx` directly; it needs the `cmd /c` wrapper.
-export const claudeCodeEntry = (
+// The command that starts the local server. Claude Code on native Windows cannot start `npx`
+// directly; it needs the `cmd /c` wrapper.
+const npxCommand = (
   platform: NodeJS.Platform = process.platform,
   args: readonly string[] = MCP_ARGS,
 ) =>
   platform === "win32"
     ? { command: "cmd", args: ["/c", MCP_COMMAND, ...args] }
-    : npxEntry(args);
+    : { command: MCP_COMMAND, args: [...args] };
+
+/** The variables the `.mcp.json` entry hands on when they are set. */
+export const MCP_ENV_NAMES = [
+  "WOPEE_API_KEY",
+  "WOPEE_PROJECT_UUID",
+  "WOPEE_API_URL",
+] as const;
+
+/**
+ * The key-free `wopee` entry in `.mcp.json`, which Claude Code and GitHub Copilot (VS Code and
+ * Copilot CLI) both read, so one entry serves both. The `env` block only names variables, with an
+ * empty default: Copilot passes an unset `${WOPEE_API_KEY}` on as that literal text, which wopee-mcp
+ * would send as the key, while `${WOPEE_API_KEY:-}` arrives empty, which wopee-mcp treats as unset.
+ * It then reads the env file this command writes, from the workspace folder the client starts it
+ * in. A variable set in the environment still wins.
+ */
+export const mcpJsonEntry = (
+  platform: NodeJS.Platform = process.platform,
+  args: readonly string[] = MCP_ARGS,
+) => ({
+  type: "stdio",
+  ...npxCommand(platform, args),
+  env: Object.fromEntries(MCP_ENV_NAMES.map((n) => [n, `\${${n}:-}`])),
+  tools: ["*"],
+});
+
+/**
+ * The key-free entry for the instance's remote MCP server in `.mcp.json`. No `tools` here: Claude
+ * Code skips an http entry that has it.
+ */
+export const mcpJsonRemoteEntry = (url: string) => ({ type: "http", url });
+
+/** What init 1.4.1 and older wrote to `.mcp.json` for Claude Code: ours, so a re-run upgrades it. */
+const olderMcpJsonEntries = () => [
+  npxCommand(process.platform, MCP_ARGS),
+  npxCommand(process.platform, LEGACY_MCP_ARGS),
+];
+
+const npxEntry = (args: readonly string[] = MCP_ARGS) => ({
+  command: MCP_COMMAND,
+  args: [...args],
+});
 
 export const AGENTS: readonly AgentTarget[] = [
   {
@@ -82,10 +122,11 @@ export const AGENTS: readonly AgentTarget[] = [
     detect: ({ root }) =>
       anyExists(root, [".claude", "CLAUDE.md", ".mcp.json"]),
     jsonPath: ["mcpServers", SERVER_NAME],
-    entry: (_ctx, args) => claudeCodeEntry(process.platform, args),
+    entry: (_ctx, args) => mcpJsonEntry(process.platform, args),
+    olderEntries: () => olderMcpJsonEntries(),
     restartHint:
       "quit Claude Code, start `claude` again in this folder and choose “Use this MCP server”",
-    remoteEntry: (url) => ({ type: "http", url }),
+    remoteEntry: mcpJsonRemoteEntry,
     remoteRestartHint:
       "quit Claude Code, start `claude` again in this folder and choose “Use this MCP server”, then run `/mcp`, choose `wopee` and Authenticate; in the browser, choose Read only or Read and write (needed to run tests) and pick the same project",
   },
@@ -105,19 +146,22 @@ export const AGENTS: readonly AgentTarget[] = [
       "open Cursor Settings › MCP and switch on `wopee` (project servers start disabled)",
   },
   {
+    // Copilot chats in VS Code read `.mcp.json` in the workspace root, the same file and entry as
+    // Claude Code. `.vscode/mcp.json` is the format of VS Code's deprecated Local harness.
     id: "vscode",
     name: "VS Code",
     scope: "project",
     format: "json",
-    file: ({ root }) => join(root, ".vscode", "mcp.json"),
+    file: ({ root }) => join(root, ".mcp.json"),
+    oldFile: ({ root }) => join(root, ".vscode", "mcp.json"),
     detect: ({ root }) => anyExists(root, [".vscode"]),
-    jsonPath: ["servers", SERVER_NAME],
-    entry: ({ envFile }, args) => ({
-      type: "stdio",
-      ...npxEntry(args),
-      envFile: `\${workspaceFolder}/${envFile}`,
-    }),
-    restartHint: "open .vscode/mcp.json and click Start above `wopee`",
+    jsonPath: ["mcpServers", SERVER_NAME],
+    entry: (_ctx, args) => mcpJsonEntry(process.platform, args),
+    olderEntries: () => olderMcpJsonEntries(),
+    restartHint:
+      "in VS Code, trust the workspace if asked, run “Chat: Open Customizations”, select MCP Servers and check that `wopee` is on; then use it in a Copilot chat",
+    remoteRestartHint:
+      "in VS Code, run “Chat: Open Customizations”, select MCP Servers, open the … menu next to `wopee` and choose Authenticate; in the browser, choose Read only or Read and write (needed to run tests) and pick the same project",
   },
   {
     id: "opencode",

@@ -8,9 +8,14 @@ import {
   MCP_COMMAND,
   agentById,
 } from "./agents/table.ts";
-import type { AgentContext, AgentId, AgentTarget } from "./agents/table.ts";
+import type {
+  AgentContext,
+  AgentId,
+  AgentTarget,
+  JsonAgent,
+} from "./agents/table.ts";
 import type { ConfigPlan } from "./agents/plan.ts";
-import { planJsonEntry } from "./agents/writeJson.ts";
+import { canonical, planJsonEntry, readJsonEntry } from "./agents/writeJson.ts";
 import { planCodexEntry } from "./agents/writeToml.ts";
 import { acquireCredentials } from "./credentials.ts";
 import type { CredentialSource, Credentials } from "./credentials.ts";
@@ -113,8 +118,8 @@ interface FileChange {
   /** The whole new text; absent only in a dry run, for the env file whose key is not fetched. */
   next?: string;
   private?: boolean;
-  /** An agent's config: a write the system refuses is skipped instead of failing the run. */
-  agent?: AgentTarget;
+  /** The agents whose config this is: a write the system refuses skips them instead of failing. */
+  agents?: AgentTarget[];
 }
 
 /** An agent's own default wait in its shell tool is 120 s; hand back well inside it. */
@@ -152,61 +157,136 @@ interface Remote {
 
 const NO_REMOTE: Remote = { url: null, use: false };
 
-const mcpKind = (agent: AgentTarget, remote: Remote): McpKind =>
-  remote.use && agent.format === "json" && agent.remoteEntry
-    ? "remote"
-    : "stdio";
-
-/** The entry this run writes for a JSON agent. */
-function desiredEntry(
-  agent: AgentTarget & { format: "json" },
-  ctx: AgentContext,
-  remote: Remote,
-): Record<string, unknown> {
-  return mcpKind(agent, remote) === "remote"
-    ? agent.remoteEntry!(remote.url!)
-    : agent.entry(ctx);
+/**
+ * One config file and the agents of this run whose entry goes into it. Claude Code and VS Code
+ * share `.mcp.json`, so they share one `wopee` entry.
+ */
+interface Slot {
+  path: string;
+  agents: AgentTarget[];
 }
 
-function planAgent(
-  agent: AgentTarget,
+function slotsFor(agents: AgentTarget[], ctx: AgentContext): Slot[] {
+  const slots: Slot[] = [];
+  for (const agent of agents) {
+    const path = agent.file(ctx);
+    const slot = slots.find((s) => s.path === path);
+    if (slot) slot.agents.push(agent);
+    else slots.push({ path, agents: [agent] });
+  }
+  return slots;
+}
+
+const jsonAgentsIn = (path: string, ctx: AgentContext): JsonAgent[] =>
+  AGENTS.filter(
+    (a): a is JsonAgent => a.format === "json" && a.file(ctx) === path,
+  );
+
+/** The agent that offers the remote server in this file, in any run: Claude Code for `.mcp.json`. */
+const remoteOwner = (path: string, ctx: AgentContext) =>
+  jsonAgentsIn(path, ctx).find((a) => a.remoteEntry);
+
+/**
+ * Which server a file's entry starts. The remote one where the instance runs it and an agent tested
+ * against it is in this run. A run for another agent of the same file (VS Code) keeps the remote
+ * entry that is already there, instead of taking it away from Claude Code.
+ */
+function slotKind(
+  slot: Slot,
   ctx: AgentContext,
   remote: Remote,
+  text: string | null,
+): McpKind {
+  const owner = remoteOwner(slot.path, ctx);
+  if (!remote.use || !owner) return "stdio";
+  if (slot.agents.includes(owner)) return "remote";
+  const current = readJsonEntry(text, owner.jsonPath);
+  return current !== undefined &&
+    canonical(current) === canonical(owner.remoteEntry!(remote.url!))
+    ? "remote"
+    : "stdio";
+}
+
+/** The entry this run writes into a JSON slot. */
+function slotEntry(
+  slot: Slot,
+  ctx: AgentContext,
+  remote: Remote,
+  kind: McpKind,
+): Record<string, unknown> {
+  if (kind === "remote")
+    return remoteOwner(slot.path, ctx)!.remoteEntry!(remote.url!);
+  return (slot.agents[0] as JsonAgent).entry(ctx);
+}
+
+function planSlot(
+  slot: Slot,
+  ctx: AgentContext,
+  remote: Remote,
+  kind: McpKind,
+  text: string | null,
 ): ConfigPlan {
-  const path = agent.file(ctx);
-  const text = readTextIfExists(path);
-  if (agent.format !== "json") return planCodexEntry(path, text);
-  // Every entry an init writes is ours, so switching between them is an update.
-  const ours = [agent.entry(ctx), agent.entry(ctx, LEGACY_MCP_ARGS)];
-  if (agent.remoteEntry && remote.url) ours.push(agent.remoteEntry(remote.url));
+  const first = slot.agents[0];
+  if (first.format !== "json") return planCodexEntry(slot.path, text);
+  // Every entry an init writes into this file is ours, so switching between them is an update.
+  const ours: Record<string, unknown>[] = [];
+  for (const agent of jsonAgentsIn(slot.path, ctx)) {
+    ours.push(agent.entry(ctx), agent.entry(ctx, LEGACY_MCP_ARGS));
+    ours.push(...(agent.olderEntries?.(ctx) ?? []));
+    if (agent.remoteEntry && remote.url)
+      ours.push(agent.remoteEntry(remote.url));
+  }
   return planJsonEntry(
-    path,
+    slot.path,
     text,
-    agent.jsonPath,
-    desiredEntry(agent, ctx, remote),
+    first.jsonPath,
+    slotEntry(slot, ctx, remote, kind),
     ours,
   );
 }
 
-/** The key-free MCP snippet for one agent, as it would sit in the agent's config file. */
-function agentSnippet(
-  agent: AgentTarget,
+/** The key-free MCP snippet for one slot, as it would sit in the config file. */
+function slotSnippet(
+  slot: Slot,
   ctx: AgentContext,
   remote: Remote,
+  kind: McpKind,
 ): string {
-  if (agent.format === "toml")
-    return planCodexEntry(agent.file(ctx), null).next;
-  const nested = agent.jsonPath.reduceRight<unknown>(
+  const first = slot.agents[0];
+  if (first.format === "toml") return planCodexEntry(slot.path, null).next;
+  const nested = first.jsonPath.reduceRight<unknown>(
     (inner, key) => ({ [key]: inner }),
-    desiredEntry(agent, ctx, remote),
+    slotEntry(slot, ctx, remote, kind),
   );
   return `${JSON.stringify(nested, null, 2)}\n`;
 }
 
-const restartHint = (agent: AgentTarget, remote: Remote) =>
-  mcpKind(agent, remote) === "remote" && agent.format === "json"
+const restartHint = (agent: AgentTarget, kind: McpKind) =>
+  kind === "remote" && agent.format === "json"
     ? (agent.remoteRestartHint ?? agent.restartHint)
     : agent.restartHint;
+
+const agentNames = (agents: AgentTarget[]) =>
+  agents.map((a) => a.name).join(" and ");
+
+/** A file an agent used to be set up in that still has a `wopee` server: left alone, only named. */
+function oldFileNotes(
+  agents: AgentTarget[],
+  ctx: AgentContext,
+  show: (path: string) => string,
+): string[] {
+  const notes: string[] = [];
+  for (const agent of agents) {
+    if (agent.format !== "json" || !agent.oldFile) continue;
+    const path = agent.oldFile(ctx);
+    const entry = readJsonEntry(readTextIfExists(path), ["servers", "wopee"]);
+    if (entry === undefined) continue;
+    notes.push(
+      `${show(path)} still has a \`wopee\` server in the old format of VS Code's deprecated Local harness. It was left as it is; remove that entry once the one in ${show(agent.file(ctx))} works.`,
+    );
+  }
+  return notes;
+}
 
 /**
  * The command a handed-back pairing continues with. It repeats this run's api and agent choices,
@@ -284,7 +364,7 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
    * never in CI. Without an answer the run writes the local server, as before.
    */
   const resolveRemote = async (agents: AgentTarget[]): Promise<Remote> => {
-    const wanted = agents.some((a) => a.format === "json" && a.remoteEntry);
+    const wanted = agents.some((a) => remoteOwner(a.file(ctx), ctx));
     if (!wanted || interaction === "ci") return NO_REMOTE;
     const url = await discoverRemoteMcp(
       apiUrl,
@@ -300,17 +380,31 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
     const remote = await resolveRemote(agents);
     const names: EnvKey[] = ["WOPEE_API_KEY", "WOPEE_PROJECT_UUID"];
     if (apiUrl !== DEFAULT_API_URL) names.push("WOPEE_API_URL");
-    const snippets = agents.map((a) => ({
-      agent: a.id,
-      file: show(a.file(ctx)),
-      snippet: agentSnippet(a, ctx, remote),
-      mcp: mcpKind(a, remote),
-    }));
+    const snippets: {
+      agent: AgentId;
+      file: string;
+      snippet: string;
+      mcp: McpKind;
+    }[] = [];
+    const shown: string[] = [];
+    for (const slot of slotsFor(agents, ctx)) {
+      const kind = slotKind(slot, ctx, remote, readTextIfExists(slot.path));
+      const snippet = slotSnippet(slot, ctx, remote, kind);
+      for (const a of slot.agents)
+        snippets.push({
+          agent: a.id,
+          file: show(slot.path),
+          snippet,
+          mcp: kind,
+        });
+      shown.push(
+        `${show(slot.path)} (${agentNames(slot.agents)}):\n${snippet}`,
+      );
+    }
     ui.info(
       `Put ${names.join(", ")} in a git-ignored ${envFile}: the project UUID and a key from your project's API Keys page in Wopee.io Commander.`,
     );
-    for (const s of snippets)
-      ui.info(`${s.file} (${agentById(s.agent)!.name}):\n${s.snippet}`);
+    for (const text of shown) ui.info(text);
     ui.event?.({ status: "print", env: names, env_file: envFile, snippets });
     return emptyResult(apiUrl);
   }
@@ -417,14 +511,19 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
   const agents = await chooseAgents();
   const remote = await resolveRemote(agents);
   const configured: AgentTarget[] = [];
-  for (const agent of agents) {
+  const kinds = new Map<AgentId, McpKind>();
+  for (const slot of slotsFor(agents, ctx)) {
+    const names = agentNames(slot.agents);
+    const text = readTextIfExists(slot.path);
+    const kind = slotKind(slot, ctx, remote, text);
+    for (const agent of slot.agents) kinds.set(agent.id, kind);
     let plan: ConfigPlan;
     try {
-      plan = planAgent(agent, ctx, remote);
+      plan = planSlot(slot, ctx, remote, kind, text);
     } catch (error) {
       if (!(error instanceof InitError)) throw error;
-      ui.warn(`Skipped ${agent.name}: ${error.message}`);
-      skipped.push({ file: show(agent.file(ctx)), reason: error.message });
+      ui.warn(`Skipped ${names}: ${error.message}`);
+      skipped.push({ file: show(slot.path), reason: error.message });
       continue;
     }
     if (plan.status === "conflict") {
@@ -441,7 +540,7 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
         `${show(plan.path)} already has a different \`wopee\` server:\n${plan.existing}`,
       );
       const replacement =
-        mcpKind(agent, remote) === "remote"
+        kind === "remote"
           ? `the key-free remote server ${remote.url}`
           : `the key-free \`${[MCP_COMMAND, ...MCP_ARGS].join(" ")}\` entry`;
       const replace = await ui.confirm(
@@ -449,20 +548,25 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
         false,
       );
       if (!replace) {
-        ui.warn(`Kept the existing ${agent.name} entry.`);
+        ui.warn(`Kept the existing ${names} entry.`);
         continue;
       }
     }
-    configured.push(agent);
+    configured.push(...slot.agents);
     if (plan.status !== "same") {
       changes.push({
         path: plan.path,
-        label: `${agent.name} MCP server`,
+        label: `${names} MCP server`,
         next: plan.next,
-        agent,
+        agents: slot.agents,
       });
     }
   }
+  // Report the agents in the usual order, not grouped by file.
+  configured.sort((a, b) => AGENTS.indexOf(a) - AGENTS.indexOf(b));
+  for (const note of oldFileNotes(agents, ctx, show)) ui.info(note);
+  const kindOf = (agent: AgentTarget): McpKind =>
+    kinds.get(agent.id) ?? "stdio";
 
   // --dry-run: say what would change and stop.
   if (options.dryRun) {
@@ -495,16 +599,17 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
       writeFileAtomic(change.path, change.next!, { private: change.private });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (!change.agent || !code || !WRITE_REFUSED.has(code)) throw error;
+      if (!change.agents || !code || !WRITE_REFUSED.has(code)) throw error;
       // A sandboxed agent may not write outside the workspace (Codex's config lives in ~).
       ui.warn(
-        `Could not write ${show(change.path)} (${code}); skipped ${change.agent.name}.`,
+        `Could not write ${show(change.path)} (${code}); skipped ${agentNames(change.agents)}.`,
       );
       skipped.push({
         file: show(change.path),
         reason: `not allowed to write it (${code})`,
       });
-      configured.splice(configured.indexOf(change.agent), 1);
+      for (const agent of change.agents)
+        configured.splice(configured.indexOf(agent), 1);
       continue;
     }
     written.push(change.path);
@@ -529,9 +634,9 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
   );
   if (!written.length) ui.info("Already set up: nothing changed.");
   for (const agent of configured) {
-    const remoteHere = mcpKind(agent, remote) === "remote";
+    const remoteHere = kindOf(agent) === "remote";
     ui.info(
-      `${agent.name}: ${restartHint(agent, remote)}${remoteHere ? ` (project ${projectUuid})` : ""}.`,
+      `${agent.name}: ${restartHint(agent, kindOf(agent))}${remoteHere ? ` (project ${projectUuid})` : ""}.`,
     );
   }
   // With --env-only the agent's plugin provides the server, so the setup is complete.
@@ -555,8 +660,8 @@ export async function run(options: RunOptions, ui: Ui): Promise<RunResult> {
     skipped,
     agents: configured.map((a) => ({
       id: a.id,
-      restart: restartHint(a, remote),
-      mcp: mcpKind(a, remote),
+      restart: restartHint(a, kindOf(a)),
+      mcp: kindOf(a),
     })),
     credentials: creds!.source,
   };

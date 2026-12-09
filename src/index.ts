@@ -43,8 +43,8 @@ Options:
   --all                Configure every supported agent
   --env-only           Write only the env file, no MCP config (the Wopee.io agent plugin brings
                        the server)
-  --stdio              Give Claude Code the local server (npx wopee-mcp) even where the instance
-                       runs the remote one, which needs no key in the MCP config
+  --stdio              Write the local server (npx wopee-mcp) to .mcp.json for Claude Code and
+                       VS Code even where the instance runs the remote one, which needs no key
   --print              Print the MCP snippets instead of writing anything
   --dry-run            Show what would change without writing anything or fetching a key
   --no-open            Print the link without opening a browser
