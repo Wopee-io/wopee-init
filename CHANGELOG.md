@@ -1,3 +1,10 @@
+# [1.5.0](https://github.com/Wopee-io/wopee-init/compare/v1.4.1...v1.5.0) (2026-12-09)
+
+
+### Features
+
+* set up VS Code Copilot in .mcp.json instead of .vscode/mcp.json ([#11](https://github.com/Wopee-io/wopee-init/issues/11)) ([0506e92](https://github.com/Wopee-io/wopee-init/commit/0506e9281484fb559447f5bffdff4c7155d6f5e0)), closes [autonomous-testing/backlog#5306](https://github.com/autonomous-testing/backlog/issues/5306)
+
 ## [1.4.1](https://github.com/Wopee-io/wopee-init/compare/v1.4.0...v1.4.1) (2026-11-30)
 
 
