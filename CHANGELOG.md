@@ -1,3 +1,10 @@
+# [1.6.0](https://github.com/Wopee-io/wopee-init/compare/v1.5.0...v1.6.0) (2026-12-22)
+
+
+### Features
+
+* name the project in the approval link when the run knows it ([7be4b6d](https://github.com/Wopee-io/wopee-init/commit/7be4b6d6d59878bb270ecaa21555ed62f8bbe140))
+
 # [1.5.0](https://github.com/Wopee-io/wopee-init/compare/v1.4.1...v1.5.0) (2026-12-09)
 
 
