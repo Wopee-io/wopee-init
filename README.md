@@ -166,7 +166,7 @@ with `missing_credentials`.
 | `--manual`         | Paste the project UUID and a key from the API Keys page instead of pairing. Needs a terminal: the key goes into a masked prompt               |
 | `--api-url <url>`  | A dedicated or dev instance, e.g. `https://api.dev.wopee.io`. Default: `WOPEE_API_URL`, then the repo's env file, then `https://api.wopee.io` |
 | `--cmd-url <url>`  | The Commander URL for `--manual`, when it is not the api host with `api.` replaced by `cmd.`                                                  |
-| `--project <uuid>` | The project, when the key comes from `WOPEE_API_KEY` or `--api-key`                                                                           |
+| `--project <uuid>` | The project: preselected on the approval page, or the one the key from `WOPEE_API_KEY` or `--api-key` belongs to                              |
 | `--api-key <key>`  | Use this key instead of pairing. Prefer the `WOPEE_API_KEY` variable: a flag ends up in your shell history                                    |
 | `--agent <id>`     | `claude-code`, `cursor`, `vscode`, `opencode` or `codex`; repeat it for several. Skips the picker                                             |
 | `--all`            | Configure every supported agent                                                                                                               |

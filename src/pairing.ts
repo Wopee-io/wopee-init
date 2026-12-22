@@ -137,6 +137,21 @@ export async function startSession(
   );
 }
 
+/**
+ * The approval link with the project this run is for, so Commander starts on it instead of leaving
+ * the user to find it. A suggestion only: the user still sees the project, can change it, and
+ * approves. A Commander that does not know the parameter ignores it.
+ */
+export function withProject(
+  verifyUrl: string,
+  projectUuid: string | undefined,
+): string {
+  if (!projectUuid || !URL.canParse(verifyUrl)) return verifyUrl;
+  const url = new URL(verifyUrl);
+  url.searchParams.set("project", projectUuid);
+  return url.href;
+}
+
 export type PollResult =
   | { status: "pending" }
   | { status: "slow_down" }

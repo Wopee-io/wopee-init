@@ -36,7 +36,8 @@ Options:
   --manual             Paste the project UUID and a key from the API Keys page instead of pairing
   --api-url <url>      Wopee.io api (default: WOPEE_API_URL, the repo's .env, https://api.wopee.io)
   --cmd-url <url>      Commander URL for --manual, when it is not the api host with api. -> cmd.
-  --project <uuid>     The project, when the key comes from WOPEE_API_KEY or --api-key
+  --project <uuid>     The project: preselected on the approval page, or the one the key from
+                       WOPEE_API_KEY or --api-key belongs to
   --api-key <key>      Use this key instead of pairing (prefer the WOPEE_API_KEY variable: a flag
                        ends up in your shell history)
   --agent <id>         claude-code, cursor, vscode, opencode or codex; repeat for several
