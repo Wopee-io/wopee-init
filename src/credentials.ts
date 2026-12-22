@@ -16,6 +16,7 @@ import {
   realClock,
   startSession,
   waitForApproval,
+  withProject,
 } from "./pairing.ts";
 import type { Clock } from "./pairing.ts";
 import {
@@ -274,7 +275,7 @@ async function paired(ctx: CredentialContext): Promise<Credentials> {
       sessionId: session.sessionId,
       deviceCode: session.deviceCode,
       userCode: session.userCode,
-      verifyUrl: session.verifyUrl,
+      verifyUrl: withProject(session.verifyUrl, ctx.known),
       expiresAt: clock.now() + session.expiresIn * 1000,
       interval: session.interval,
       publicKey: keys.publicKey,

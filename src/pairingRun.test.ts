@@ -519,6 +519,50 @@ test("the command prints the hand-back, with what to do, as JSON on stdout", asy
   }
 });
 
+test("the link names the project the run is for, and a resumed run shows the same link", async () => {
+  const link = (ui: MachineUi) =>
+    ui.events.find((e) => e.status === "pairing")!.verification_url;
+  const base = "https://cmd.wopee.io/cli/authorize?session=s-1";
+  const named = `${base}&project=${UUID}`;
+
+  const flagged = machineUi();
+  await rejectsWith(
+    run(options(fakeApi(), { ...DEFAULT_WAIT, project: UUID }), flagged),
+    "action_required",
+  );
+  assert.equal(link(flagged), named);
+
+  const resumed = machineUi();
+  await rejectsWith(
+    run(
+      options(fakeApi(), { ...DEFAULT_WAIT, resume: true, wait: false }),
+      resumed,
+    ),
+    "action_required",
+  );
+  assert.equal(link(resumed), named);
+
+  const fromEnv = machineUi();
+  await rejectsWith(
+    run(
+      options(fakeApi(), {
+        ...DEFAULT_WAIT,
+        env: { WOPEE_PROJECT_UUID: UUID },
+      }),
+      fromEnv,
+    ),
+    "action_required",
+  );
+  assert.equal(link(fromEnv), named);
+
+  const unknown = machineUi();
+  await rejectsWith(
+    run(options(fakeApi(), DEFAULT_WAIT), unknown),
+    "action_required",
+  );
+  assert.equal(link(unknown), base);
+});
+
 test("the resume command repeats a non-default api and the chosen agents", async () => {
   const api = fakeApi({ statuses: ["pending"] });
   const devApi: typeof fetch = (url, init) =>
